@@ -526,7 +526,7 @@ export default defineComponent({
               content: remarkTipsRef.value.tipRef,
               allowHTML: true,
               arrow: true,
-              theme: 'light remark-edit-tip-popover',
+              theme: 'bklog-basic-light',
               sticky: true,
               maxWidth: 340,
               offset: [0, 5],
@@ -541,7 +541,7 @@ export default defineComponent({
               id: 'cluster-remark-tip',
               type: 'popover',
               group: 'cluster-remark',
-              rootSelector: '.remark-edit-tip-popover',
+              rootSelector: '.remark-popover-main',
             },
           );
         }
