@@ -449,7 +449,7 @@ export default defineComponent({
             rowKey={'id'}
             hover={true}
             columns={[
-              { colKey: 'column-1', title: $t('行号'), width: '60' },
+              { colKey: 'serial-number', title: $t('行号'), width: '60' },
               ...columns.value.map((col: unknown) => (
               { colKey: col, title: col }
             )),
