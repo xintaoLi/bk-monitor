@@ -118,7 +118,7 @@ export default defineComponent({
       clustering_fields: [
         {
           required: true,
-          trigger: 'blur' as const,
+          trigger: 'all' as const,
         },
       ],
       max_log_length: [

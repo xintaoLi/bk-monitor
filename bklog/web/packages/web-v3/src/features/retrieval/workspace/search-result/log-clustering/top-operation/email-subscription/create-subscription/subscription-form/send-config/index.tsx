@@ -499,6 +499,7 @@ export default defineComponent({
             id='subscriptor-item'
             label={t('订阅人')}
             name='channels'
+            showErrorMessage={false}
             tabindex='1'
             required-mark
           >

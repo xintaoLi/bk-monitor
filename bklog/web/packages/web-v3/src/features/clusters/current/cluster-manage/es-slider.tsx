@@ -870,6 +870,7 @@ export default defineComponent({
           connectFailedMessage.value = '';
           isShowManagement.value = false;
           isFirstShow.value = true;
+          validateForm.value?.clearValidate();
         }
       },
     );

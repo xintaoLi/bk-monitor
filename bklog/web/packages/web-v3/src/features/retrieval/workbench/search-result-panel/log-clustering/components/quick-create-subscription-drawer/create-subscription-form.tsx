@@ -1019,6 +1019,7 @@ class QuickCreateSubscription extends tsc<IProps> {
               id='subscriptor-item'
               label={this.$t('订阅人')}
               name='channels'
+              showErrorMessage={false}
               tabindex='1'
               required-mark
             >
