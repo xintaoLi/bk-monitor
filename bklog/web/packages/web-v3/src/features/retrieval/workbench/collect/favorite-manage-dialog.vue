@@ -234,12 +234,12 @@ import {
   MessagePlugin as TDesignMessage,
   Popup as TPopup,
   Form as TForm,
-  FormItem as TFormItem,
   Input as TInput,
   Select as TSelect,
   Option as TOption,
   Table as TTable,
 } from 'tdesign-vue-next';
+import { LogFormItem as TFormItem } from '@/shared/ui/form/feedback';
 import type {
   FormInstanceFunctions,
   FormRules,
