@@ -32,7 +32,6 @@ import EmailConfig from './email-config/index';
 import SendConfig from './send-config/index';
 
 import { useRoute } from "vue-router";
-import './index.scss';
 
 export default defineComponent({
   name: 'SubscriptionForm',

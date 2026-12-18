@@ -27,9 +27,9 @@
 
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { tableFilterOptions } from '@/shared/ui/table/table-state';
-import { AddIcon } from 'tdesign-icons-vue-next';
+import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { Button as TButton } from 'tdesign-vue-next';
+import { Button as TButton, Input as TInput, Drawer as TDrawer, Option as TOption, Select as TSelect } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 import { includesValue } from '@/shared/utils/typed-record';
 import type { Canceler } from 'axios';
@@ -37,6 +37,7 @@ import type { Canceler } from 'axios';
 import { defineComponent, onBeforeUnmount, onMounted, ref, nextTick, watch, computed, type PropType } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import useLocale from '@/shared/composables/use-locale';
+import { getFeatureToggleStatus, isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 
 import * as authorityMap from '@/shared/lib/authority-map';
 import tippy, { type Instance } from 'tippy.js';
@@ -46,28 +47,48 @@ import {
   formatBytes,
   getOperatorCanClick,
   showMessage,
-  LEGACY_SETTING_FIELDS as SETTING_FIELDS,
+  SETTING_FIELDS,
   MENU_LIST,
   GLOBAL_CATEGORIES_ENUM,
   COLLECTOR_SCENARIO_ENUM,
   STATUS_ENUM_FILTER,
   IS_RELATED_SPACE_ENUM,
+  LOG_TYPE_ICON_MAP,
 } from '../../../utils';
-import { projectManages } from '@/shared/lib/util';
+import { copyMessage, projectManages } from '@/shared/lib/util';
 import useResizeObserver from '@/shared/composables/use-resize-observe';
+import AddIndexSet from '../../business-comp/step2/add-index-set';
 import CollectIssuedSlider from '../../business-comp/step3/collect-issued-slider';
 
-import { useCollectList } from '../../../hook/useCollectList';
-import TagMore from '../../common-comp/tag-more';
+import { getCollectionNameOperation, useCollectList } from '../../../hook/useCollectList';
+import { useTableLocalSetting } from '../../../hook/use-table-local-setting';
+import TagMore, { type ITagMoreContentBounds, type ITagMoreTriggerSlotData } from '../../common-comp/tag-more';
 import type { IListItemData } from '../../../type';
 import StopTypeDialog from '../stop-type-dialog';
+import DataProcessingDialog from '../data-processing-dialog';
 import AddExistingCollectDialog from '../add-existing-collect-dialog';
 import TableComponent from '../../common-comp/table-component';
 import ClusterFilter from '@/shared/ui/table/controlled-header-filter';
 import BklogPopover from '@/shared/ui/bklog-popover/index';
-import './table-list-v1.scss';
+import LoadingIcon from '@/shared/ui/loading/status-icon';
+import { preloadCollectionCreateView } from '../../create-operation/preload';
+import RowMoreMenu from './row-more-menu';
+import './table-list.scss';
 
 const CancelToken = axios.CancelToken;
+const TAG_MORE_TRIGGER_FRAME_PADDING = 4;
+
+const getTagMoreTriggerFrameStyle = (contentBounds: ITagMoreContentBounds | null) => {
+  if (!contentBounds) {
+    return { display: 'none' };
+  }
+  return {
+    height: `${contentBounds.height + TAG_MORE_TRIGGER_FRAME_PADDING * 2}px`,
+    left: `${contentBounds.left - TAG_MORE_TRIGGER_FRAME_PADDING}px`,
+    top: `${contentBounds.top - TAG_MORE_TRIGGER_FRAME_PADDING}px`,
+    width: `${contentBounds.width + TAG_MORE_TRIGGER_FRAME_PADDING * 2}px`,
+  };
+};
 
 /**
  * 表格行数据类型定义
@@ -86,7 +107,11 @@ interface ITableRowData {
   daily_usage?: number;
   total_usage?: number;
   bk_data_name?: string;
+  table_id?: number | string;
+  /** 数据名（采集项英文名） */
+  name_en?: string;
   bk_data_id?: number | string;
+  toggle_biz_id?: number | null;
   parent_index_sets?: Array<{ index_set_id?: number | string; index_set_name: string; [key: string]: unknown }>;
   parent_index_set_ids?: Array<number | string>;
   scenario_id?: string;
@@ -117,7 +142,7 @@ interface IMenuItem {
  */
 interface IFilterCondition {
   key: string;
-  value: (string | number)[];
+  value: (string | number)[] | number | string;
 }
 
 /**
@@ -127,6 +152,30 @@ interface IFilterValues {
   created_by: Array<{ label: string; value: string; key?: string }>;
   updated_by: Array<{ label: string; value: string; key?: string }>;
   storage_display_name: Array<{ label: string; value: string; key?: string }>;
+}
+
+interface IEnumItem {
+  key: number | string;
+  value: number | string;
+}
+
+interface ISearchSelectValue {
+  id: string;
+  name: string;
+  values?: Array<{ id: number | string; name: string }>;
+}
+
+interface ICollectorSearchEnums {
+  name: IEnumItem[];
+  name_en: IEnumItem[];
+  bk_data_id: IEnumItem[];
+  storage_display_name: IEnumItem[];
+  bk_data_name: IEnumItem[];
+}
+
+interface ICollectorFieldEnumsResponse extends ICollectorSearchEnums {
+  created_by: Array<{ key: string; value: string }>;
+  updated_by: Array<{ key: string; value: string }>;
 }
 
 /**
@@ -144,6 +193,30 @@ interface ISortConfig {
   descending?: boolean;
   sortBy?: string;
 }
+
+interface IBklogPopoverInstance {
+  show: (_target?: HTMLElement) => void;
+  hide: (_delay?: number) => void;
+}
+
+type SortDirection = 'asc' | 'desc';
+type SortField = 'name' | 'daily_usage' | 'total_usage' | 'retention' | 'updated_at' | 'created_at';
+type CollectorOrdering = SortField | `-${SortField}`;
+
+const ORDERING_MAP: Record<SortField, Record<SortDirection, CollectorOrdering>> = {
+  name: { asc: 'name', desc: '-name' },
+  daily_usage: { asc: 'daily_usage', desc: '-daily_usage' },
+  total_usage: { asc: 'total_usage', desc: '-total_usage' },
+  retention: { asc: 'retention', desc: '-retention' },
+  updated_at: { asc: 'updated_at', desc: '-updated_at' },
+  created_at: { asc: 'created_at', desc: '-created_at' },
+};
+
+const getOrdering = (sortInfo: ISortConfig): CollectorOrdering => {
+  const sortField = sortInfo.sortBy as SortField;
+  const direction: SortDirection = sortInfo.descending ? 'desc' : 'asc';
+  return ORDERING_MAP[sortField]?.[direction] || '-updated_at';
+};
 
 /**
  * 存储用量响应数据类型
@@ -176,25 +249,31 @@ const DELAY_CONSTANTS = {
  * 字段ID到列键的映射
  */
 const FIELD_ID_TO_COL_KEY_MAP: Record<string, string> = {
-  bk_data_id: 'bk_data_id',
   collector_config_name: 'name',
   storage_usage: 'daily_usage',
-  total_usage: 'total_usage',
-  table_id: 'table_id',
+  name_en: 'name_en',
   bk_data_name: 'bk_data_name',
   index_set_id: 'index_set_name',
   log_access_type: 'log_access_type',
   collector_scenario_id: 'collector_scenario_id',
   storage_display_name: 'storage_display_name',
-  retention: 'retention',
   label: 'tags',
   es_host_state: 'status',
   updated_by: 'updated_by',
-  updated_at: 'updated_at',
 } as const;
 
+/**
+ * 列键到字段ID的映射（FIELD_ID_TO_COL_KEY_MAP 的反向映射，用于字段设置持久化）
+ */
+const COL_KEY_TO_FIELD_ID_MAP: Record<string, string> = Object.entries(FIELD_ID_TO_COL_KEY_MAP).reduce<
+  Record<string, string>
+>((acc, [fieldId, colKey]) => {
+  acc[colKey] = fieldId;
+  return acc;
+}, {});
+
 export default defineComponent({
-  name: 'TableListV1',
+  name: 'TableList',
   props: {
     indexSet: {
       type: Object as PropType<IListItemData>,
@@ -218,6 +297,7 @@ export default defineComponent({
     const router = useRouter();
     const route = useRoute();
     const showStopTypeDialog = ref(false);
+    const processingCollector = ref<ITableRowData | null>(null);
     const showCollectIssuedSlider = ref(false);
     const currentRow = ref<ITableRowData>({} as ITableRowData);
     /**
@@ -239,16 +319,59 @@ export default defineComponent({
       authGlobalInfo,
       operateHandler,
       checkCreateAuth,
+      checkCollectionManageAuth,
       spaceUid,
       bkBizId,
       isAllowedCreate,
       isShowMaskingTemplate,
     } = useCollectList();
+    // 个人设置本地存储（归属、排序、字段设置、列宽、页大小）
+    const { getSetting, updateSetting } = useTableLocalSetting();
+    // 初始化时读取一次缓存，各设置项在使用前逐项校验合法性
+    const cachedTableSetting = getSetting();
+    /** 归属个人设置（持久值）：仅在非「全部」索引集视图下生效，切到「全部」时保留存储值 */
+    const sourceSetting = ref<string>(
+      IS_RELATED_SPACE_ENUM.some(item => item.value === cachedTableSetting?.source)
+        ? (cachedTableSetting?.source as string)
+        : '',
+    );
+    /** 字段设置个人设置：用户勾选的字段 id 列表（无缓存时默认全选） */
+    const cachedSelectedFields = Array.isArray(cachedTableSetting?.selectedFields)
+      ? cachedTableSetting.selectedFields.filter(id => SETTING_FIELDS.some(field => field.id === id))
+      : null;
+    const selectedFieldIds = ref<string[]>(cachedSelectedFields ?? SETTING_FIELDS.map(field => field.id));
+    /** 列宽个人设置 { [colKey]: number } */
+    const columnsWidthSetting = ref<Record<string, number>>(
+      (() => {
+        const cached = cachedTableSetting?.columnsWidth;
+        if (!cached || typeof cached !== 'object') {
+          return {};
+        }
+        return Object.entries(cached).reduce<Record<string, number>>((acc, [colKey, width]) => {
+          const numWidth = Number(width);
+          if (colKey && Number.isFinite(numWidth) && numWidth > 0) {
+            acc[colKey] = Math.round(numWidth);
+          }
+          return acc;
+        }, {});
+      })(),
+    );
+    /** 获取当前索引集视图下生效的归属筛选值（「全部」视图不生效） */
+    const getEffectiveSource = () => {
+      return (props.indexSet as IListItemData)?.index_set_id !== 'all' ? sourceSetting.value : '';
+    };
     const tableList = ref<ITableRowData[]>([]);
-    const listLoading = ref(false);
+    const listLoading = ref(true);
+    let listRequestSerial = 0;
     const isLoading = computed(() => listLoading.value);
-    // 保存原始数据顺序的索引映射（用于恢复排序）
-    const originalOrderMap = ref<Map<number | string, number>>(new Map());
+
+    const handleCopy = (value: number | string | undefined, successMessage: string) => {
+      if (value === undefined || value === null || value === '') {
+        return;
+      }
+      copyMessage(String(value), successMessage);
+    };
+
     // 用户信息映射（username -> display_name）
     const userDisplayNameMap = ref<Map<string, string>>(new Map());
 
@@ -299,6 +422,7 @@ export default defineComponent({
     // 标签过滤当前选中项
     const tagSelect = ref<(string | number)[]>(['all']);
     const editingIndexSetRowId = ref<number | string>('');
+    const indexSetSearch = ref('');
     const updatingIndexSetRowId = ref<number | string>('');
     const editingIndexSetDraftIds = ref<Record<string, Array<number | string>>>({});
     const localParentIndexSetMap = ref<
@@ -310,26 +434,74 @@ export default defineComponent({
         }
       >
     >({});
-    const indexSetPopupVisible = ref(false);
-    const pendingIndexSetSubmitRowId = ref<number | string>('');
-    const editingIndexSetRowMap = new Map<string, ITableRowData>();
+    const indexSetOptionList = ref<IListItemData[]>([...(props.indexGroupList || [])]);
+    const isAddIndexSet = ref(false);
+    const addIndexSetRef = ref<{ autoFocus?: () => void } | null>(null);
+
+    watch(
+      () => props.indexGroupList,
+      list => (indexSetOptionList.value = [...(list || [])]),
+      { deep: true },
+    );
 
     // 容器和表格高度相关
     const containerRef = ref<HTMLElement | null>(null);
     const tableMainRef = ref<HTMLElement | null>(null);
+    const tableToolRef = ref<HTMLElement | null>(null);
+    const isToolWrapped = ref(false);
     const maxTableHeight = ref<number>(0);
+
+    const syncTableToolWrap = () => {
+      const tool = tableToolRef.value;
+      const leading = tool?.querySelector<HTMLElement>('.tool-leading');
+      const trailing = tool?.querySelector<HTMLElement>('.tool-trailing');
+      if (!tool || !leading || !trailing) {
+        isToolWrapped.value = false;
+        return;
+      }
+      const wrapped = trailing.offsetTop > leading.offsetTop + 1;
+      if (isToolWrapped.value !== wrapped) {
+        isToolWrapped.value = wrapped;
+      }
+    };
 
     let tippyInstances: Instance[] = [];
     let collectStatusTimer: ReturnType<typeof setTimeout> | null = null;
     let isUnmounted = false;
-    const searchKey = ref('');
     const IFilterValues = ref<IFilterValues>({
       created_by: [],
       updated_by: [],
       storage_display_name: [],
     });
-    // 过滤条件
-    const conditions = ref<IFilterCondition[]>([]);
+    const searchSelectValues = ref<ISearchSelectValue[]>([]);
+    const collectorSearchEnums = ref<ICollectorSearchEnums>({
+      name: [],
+      name_en: [],
+      bk_data_id: [],
+      storage_display_name: [],
+      bk_data_name: [],
+    });
+    const searchFieldOptions = [
+      { id: 'name', name: t('采集名') },
+      { id: 'name_en', name: t('数据名') },
+      { id: 'bk_data_id', name: t('数据ID') },
+      { id: 'storage_display_name', name: t('存储集群') },
+      { id: 'bk_data_name', name: t('存储名') },
+    ] as const;
+    const searchSelectData = computed(() => {
+      return searchFieldOptions.map(field => ({
+        ...field,
+        multiable: true,
+        children: collectorSearchEnums.value[field.id].map(item => ({
+          id: item.key,
+          name: String(item.value),
+        })),
+      }));
+    });
+    // 过滤条件（归属属于个人设置，初始化时恢复生效值对应的条件）
+    const conditions = ref<IFilterCondition[]>(
+      getEffectiveSource() ? [{ key: 'collector_source', value: [getEffectiveSource()] }] : [],
+    );
     // 表格过滤值（用于设置默认选中状态）
     const filterValue = ref<Record<string, string | (string | number)[]>>({
       log_access_type: '',
@@ -339,17 +511,62 @@ export default defineComponent({
       created_by: '',
       updated_by: '',
       tags: [],
-      is_related_space: '',
+      is_related_space: getEffectiveSource(),
     });
 
+    const PAGE_SIZE_OPTIONS = [10, 20, 50];
     const pagination = ref({
       current: 1,
       total: 0,
-      pageSize: 10,
-      limitList: [10, 20, 50],
+      // 页大小个人设置，校验是否属于可选项后恢复
+      pageSize: PAGE_SIZE_OPTIONS.includes(Number(cachedTableSetting?.pageSize))
+        ? Number(cachedTableSetting?.pageSize)
+        : 10,
+      limitList: PAGE_SIZE_OPTIONS,
     });
 
-    const sortConfig = ref<ISortConfig>({});
+    // 排序个人设置，校验排序字段合法性后恢复
+    const sortConfig = ref<ISortConfig>(
+      cachedTableSetting?.sortBy && Object.keys(ORDERING_MAP).includes(cachedTableSetting.sortBy)
+        ? { sortBy: cachedTableSetting.sortBy, descending: cachedTableSetting.descending !== false }
+        : { sortBy: 'updated_at', descending: true },
+    );
+    const usageSortPopoverRef = ref<IBklogPopoverInstance | null>(null);
+    const pendingUsageSortInfo = ref<ISortConfig | null>(null);
+    const sortFieldDraft = ref(sortConfig.value.sortBy || 'name');
+    let isSyncingSortFieldDraft = false;
+    const sortFieldOptions = [
+      { id: 'name', name: t('采集名'), defaultDirection: 'asc' },
+      { id: 'daily_usage', name: t('日用量'), defaultDirection: 'desc' },
+      { id: 'total_usage', name: t('总用量'), defaultDirection: 'desc' },
+      { id: 'retention', name: t('过期时间'), defaultDirection: 'desc' },
+      { id: 'updated_at', name: t('更新时间'), defaultDirection: 'desc' },
+      { id: 'created_at', name: t('创建时间'), defaultDirection: 'desc' },
+    ];
+    const sortDirectionOptions = computed(() => {
+      const sortBy = sortConfig.value.sortBy || 'name';
+      if (['daily_usage', 'total_usage'].includes(sortBy)) {
+        return [
+          { id: 'desc', name: t('多→少') },
+          { id: 'asc', name: t('少→多') },
+        ];
+      }
+      if (['retention', 'updated_at', 'created_at'].includes(sortBy)) {
+        return [
+          { id: 'desc', name: t('新→旧') },
+          { id: 'asc', name: t('旧→新') },
+        ];
+      }
+      return [
+        { id: 'asc', name: t('A→Z') },
+        { id: 'desc', name: t('Z→A') },
+      ];
+    });
+    const sourceFilterOptions = [
+      { label: t('全部'), value: '', className: '' },
+      { label: IS_RELATED_SPACE_ENUM[0].label, value: IS_RELATED_SPACE_ENUM[0].value, className: 'current' },
+      { label: IS_RELATED_SPACE_ENUM[1].label, value: IS_RELATED_SPACE_ENUM[1].value, className: 'related' },
+    ];
     const stopTypeKey = ref(true);
     /** 当前操作行是否为自定义上报类型 */
     const isCustomReport = computed(() => currentRow.value?.log_access_type === 'custom_report');
@@ -398,9 +615,25 @@ export default defineComponent({
       DELAY_CONSTANTS.RESIZE_OBSERVER,
     );
 
+    useResizeObserver(
+      () => tableToolRef.value,
+      () => {
+        syncTableToolWrap();
+      },
+      0,
+    );
+
+    watch(
+      () => (props.indexSet as IListItemData)?.index_set_id,
+      () => {
+        nextTick(syncTableToolWrap);
+      },
+    );
+
     // 监听窗口大小变化
     const handleWindowResize = () => {
       calculateMaxTableHeight();
+      syncTableToolWrap();
     };
 
     // 监听数据变化，重新计算高度
@@ -427,7 +660,13 @@ export default defineComponent({
      * @returns JSX 元素
      */
     const renderStatus = (row: ITableRowData) => {
-      return row.status ? <span class={`table-status ${row.status}`}>{row.status_name}</span> : <span>--</span>;
+      if (!row.status) return <span>--</span>;
+      return (
+        <span class={`table-status ${row.status}`}>
+          {['running', 'unknown'].includes(row.status) && <LoadingIcon variant='segments' size={14} />}
+          <span>{row.status_name}</span>
+        </span>
+      );
     };
 
     /**
@@ -437,31 +676,31 @@ export default defineComponent({
      */
     const renderMenu = (row: ITableRowData): IMenuItem[] => {
       const type = row?.log_access_type || 'linux';
-      // status 是异步获取的，可能暂时为空，默认按非 terminated 状态处理
-      const status = row?.status || '';
-      const maskingKey = isShowMaskingTemplate.value ? 'masking' : '';
-      const filterMaskingByToggle = (list: IMenuItem[]) => {
-        return isShowMaskingTemplate.value ? list : list.filter(item => item.key !== 'masking');
-      };
-
-      if (!type) {
-        return filterMaskingByToggle(
-          MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')),
-        );
-      }
+      const excludeKey = row?.status === 'terminated' ? 'stop' : 'start';
+      const toggleKey = 'bkbase_v4_data_sync';
+      const syncBizId = row?.toggle_biz_id ?? undefined;
+      const isDataProcessingEnabled =
+        (getFeatureToggleStatus(toggleKey) !== 'debug' || syncBizId !== undefined) &&
+        isFeatureToggleOn(toggleKey, syncBizId);
+      const menuItems = MENU_LIST.filter(
+        item =>
+          (item.key !== 'masking' || isShowMaskingTemplate.value) &&
+          (item.key !== 'data_processing' || isDataProcessingEnabled),
+      );
 
       if (type === 'custom_report') {
-        const excludeKey = status !== 'terminated' ? 'start' : 'stop';
-        return MENU_LIST.filter(
-          item => ['clean', maskingKey, 'stop', 'start', 'delete'].includes(item.key) && item.key !== excludeKey,
+        return menuItems.filter(
+          item =>
+            ['clean', 'data_processing', 'masking', 'stop', 'start', 'delete'].includes(item.key) &&
+            item.key !== excludeKey,
         );
       }
 
       if (['bkdata', 'es'].includes(type)) {
-        return MENU_LIST.filter(item => [maskingKey, 'delete'].includes(item.key));
+        return menuItems.filter(item => ['masking', 'delete'].includes(item.key));
       }
 
-      return filterMaskingByToggle(MENU_LIST.filter(item => item.key !== (status !== 'terminated' ? 'start' : 'stop')));
+      return menuItems.filter(item => item.key !== excludeKey);
     };
 
     /**
@@ -503,7 +742,7 @@ export default defineComponent({
     };
 
     const buildParentIndexSets = (ids: Array<number | string>) => {
-      const indexSetMap = new Map((props.indexGroupList || []).map(item => [String(item.index_set_id), item]));
+      const indexSetMap = new Map(indexSetOptionList.value.map(item => [String(item.index_set_id), item]));
       return ids.map(id => {
         const matched = indexSetMap.get(String(id));
         return {
@@ -632,8 +871,6 @@ export default defineComponent({
 
     const handleParentIndexSetSubmit = async (row: ITableRowData) => {
       const rowId = getRowUniqueId(row);
-      editingIndexSetRowMap.delete(String(rowId));
-      pendingIndexSetSubmitRowId.value = '';
       if (updatingIndexSetRowId.value === rowId) {
         return;
       }
@@ -677,74 +914,18 @@ export default defineComponent({
       }
     };
 
-    const isIndexSetSelectElement = (target: HTMLElement) => {
-      return !!target.closest(
-        [
-          '.index-set-inline-select-wrap',
-          '.index-set-inline-select-popup',
-          '.bk-popover',
-          '.bk-pop2-content',
-          '.tippy-box',
-        ].join(','),
-      );
+    const handleAddIndexSet = () => {
+      isAddIndexSet.value = true;
+      setTimeout(() => addIndexSetRef.value?.autoFocus?.());
     };
 
-    const waitIndexSetSelectPopoverClosed = () => {
-      return new Promise(resolve => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.setTimeout(resolve, 80);
-          });
-        });
-      });
+    const handleCancelAddIndexSet = () => {
+      isAddIndexSet.value = false;
     };
 
-    const submitParentIndexSetAfterSelectClose = async (row: ITableRowData) => {
-      const rowId = getRowUniqueId(row);
-      if (updatingIndexSetRowId.value === rowId || pendingIndexSetSubmitRowId.value === rowId) {
-        return;
-      }
-
-      pendingIndexSetSubmitRowId.value = rowId;
-      indexSetPopupVisible.value = false;
-      await waitIndexSetSelectPopoverClosed();
-
-      if (editingIndexSetRowId.value !== rowId) {
-        pendingIndexSetSubmitRowId.value = '';
-        return;
-      }
-
-      await handleParentIndexSetSubmit(row);
-    };
-
-    const exitIndexSetEdit = () => {
-      const rowId = editingIndexSetRowId.value;
-      if (!rowId || updatingIndexSetRowId.value === rowId || pendingIndexSetSubmitRowId.value === rowId) {
-        return;
-      }
-
-      const editingRow = editingIndexSetRowMap.get(String(rowId));
-      if (!editingRow) {
-        clearEditingIndexSetDraftIds(rowId);
-        indexSetPopupVisible.value = false;
-        editingIndexSetRowId.value = '';
-        return;
-      }
-
-      void submitParentIndexSetAfterSelectClose(editingRow);
-    };
-
-    const handleDocumentMouseDown = (event: MouseEvent) => {
-      if (!editingIndexSetRowId.value) {
-        return;
-      }
-
-      const target = event.target as HTMLElement | null;
-      if (!target || isIndexSetSelectElement(target)) {
-        return;
-      }
-
-      exitIndexSetEdit();
+    const handleSubmitAddIndexSet = () => {
+      handleCancelAddIndexSet();
+      emit('refresh-index-group');
     };
 
     const renderParentIndexSetCell = (row: ITableRowData) => {
@@ -759,139 +940,417 @@ export default defineComponent({
       const isEditing = editingIndexSetRowId.value === rowId;
       const isUpdating = updatingIndexSetRowId.value === rowId;
       const canEdit = isRowIndexSetEditable(row);
+      const hasPermission = !!row.permission?.[getRowEditAuthKey(row)];
+      const renderTrigger = (isOpen = false, requestAuth = false) => (
+        <TagMore
+          maxRows={2}
+          tags={indexSetName}
+          v-slots={{
+            trigger: ({ content, contentBounds, isEmpty, triggerRef }: ITagMoreTriggerSlotData) => (
+              <div
+                ref={triggerRef}
+                class={[
+                  'tag-more-container tag-more-multi-line index-set-select-trigger tag-more-select-trigger',
+                  { 'is-empty': isEmpty, 'is-open': isOpen, 'is-updating': isUpdating },
+                ]}
+                aria-busy={isUpdating}
+                v-cursor={{ active: requestAuth }}
+                onClick={(event: MouseEvent) => {
+                  if (requestAuth) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    handleEditOperation(row, 'edit');
+                  } else if (!isOpen && !isUpdating) {
+                    indexSetSearch.value = '';
+                    isAddIndexSet.value = false;
+                    setEditingIndexSetDraftIds(rowId, getRowParentIndexSetIds(row));
+                    editingIndexSetRowId.value = rowId;
+                  }
+                }}
+              >
+                {!isEmpty && (
+                  <span
+                    class='tag-more-trigger-frame'
+                    style={getTagMoreTriggerFrameStyle(contentBounds)}
+                  />
+                )}
+                {content}
+              </div>
+            ),
+          }}
+        ></TagMore>
+      );
 
-      if (isEditing) {
+      if (!canEdit) {
         return (
-          <div
-            class='index-set-inline-select-wrap'
-            aria-busy={isUpdating}
-          >
-            <t-select
-              class='index-set-inline-select'
-              disabled={isUpdating}
-              clearable
-              filterable
-              loading={isUpdating}
-              multiple
-              popupProps={{ overlayClassName: 'bklog-native-select-popup index-set-inline-select-popup' }}
-              popupVisible={indexSetPopupVisible.value}
-              value={draftSelectedIds}
-              onChange={(val: Array<number | string>) => {
-                setEditingIndexSetDraftIds(rowId, val || []);
-              }}
-              onPopupVisibleChange={(isOpen: boolean) => {
-                indexSetPopupVisible.value = isOpen;
-                if (!isOpen) {
-                  void submitParentIndexSetAfterSelectClose(row);
-                }
-              }}
-            >
-              {() => (props.indexGroupList || []).map((option: IListItemData) => (
-                <t-option
-                  key={option.index_set_id}
-                  value={option.index_set_id}
-                  label={option.index_set_name}
-                />
-              ))}
-            </t-select>
+          <div class='index-set-readonly-display'>
+            {parentIndexSets.length > 0 ? (
+              <TagMore
+                maxRows={2}
+                tags={indexSetName}
+              />
+            ) : (
+              <span>--</span>
+            )}
           </div>
         );
       }
 
+      if (!hasPermission) {
+        return renderTrigger(false, true);
+      }
+
       return (
-        <div class='index-set-inline-display'>
-          <span class='index-set-inline-tags'>
-            {parentIndexSets.length > 0 ? (
-              <TagMore
-                tags={indexSetName}
-                title={t('所属索引集')}
+        <TSelect
+          class='index-set-inline-select'
+          disabled={isUpdating}
+          popupVisible={isEditing}
+          valueDisplay={() => renderTrigger(isEditing)}
+          inputProps={{ inputClass: 'tag-more-native-trigger', readonly: true }}
+          selectInputProps={{ borderless: true }}
+          showArrow={false}
+          clearable={false}
+          placeholder=''
+          inputValue={indexSetSearch.value}
+          onInputChange={value => { indexSetSearch.value = value; }}
+          popupProps={{ attach: 'body', overlayClassName: 'managev2-index-set-checkbox-popover collection-index-set-picker', overlayInnerStyle: { minWidth: '240px' } }}
+          options={indexSetOptionList.value.map(option => ({ value: option.index_set_id, label: option.index_set_name }))}
+          multiple
+          filterable
+          value={draftSelectedIds}
+          onChange={val => {
+            setEditingIndexSetDraftIds(rowId, Array.isArray(val) ? val : []);
+          }}
+          onPopupVisibleChange={(isOpen: boolean) => {
+            indexSetSearch.value = '';
+            if (isOpen) {
+              isAddIndexSet.value = false;
+              setEditingIndexSetDraftIds(rowId, getRowParentIndexSetIds(row));
+              editingIndexSetRowId.value = rowId;
+              return;
+            }
+            isAddIndexSet.value = false;
+            if (editingIndexSetRowId.value === rowId) {
+              editingIndexSetRowId.value = '';
+              void handleParentIndexSetSubmit(row);
+            }
+          }}
+          v-slots={{
+            panelTopContent: () => (
+              <TInput
+                class='collection-index-set-search bklog-select-panel-search'
+                value={indexSetSearch.value}
+                placeholder={t('输入关键字搜索')}
+                prefixIcon={() => <SearchIcon />}
+                clearable
+                onChange={value => { indexSetSearch.value = String(value); }}
               />
-            ) : (
-              '--'
-            )}
-          </span>
-          {canEdit && (
-            <span
-              class='bk-icon icon-edit-line index-set-inline-edit'
-              v-cursor={{ active: !row.permission?.[getRowEditAuthKey(row)] }}
-              onClick={() => {
-                if (!row.permission?.[getRowEditAuthKey(row)]) {
-                  handleEditOperation(row, 'edit');
-                  return;
-                }
-                setEditingIndexSetDraftIds(rowId, getRowParentIndexSetIds(row));
-                editingIndexSetRowMap.set(String(rowId), row);
-                editingIndexSetRowId.value = rowId;
-              }}
-            />
-          )}
-        </div>
+            ),
+            panelBottomContent: () => (
+              <div class='index-set-inline-extension bklog-select-panel-footer'>
+                {isAddIndexSet.value ? (
+                  <AddIndexSet
+                    ref={addIndexSetRef}
+                    isAdd={true}
+                    isFrom={false}
+                    onCancel={handleCancelAddIndexSet}
+                    onSubmit={handleSubmitAddIndexSet}
+                  />
+                ) : (
+                  <span
+                    class='add-index-set-btn bklog-select-panel-action'
+                    onClick={handleAddIndexSet}
+                  >
+                    <i class='bk-icon icon-plus-circle' />
+                    {t('新增索引集')}
+                  </span>
+                )}
+              </div>
+            ),
+          }}
+        >
+        </TSelect>
       );
     };
 
-    // 表格设置字段（根据 indexSetId 是否为 'all' 决定是否显示"采集项来源"）
     const settingFields = computed(() => {
       const indexSetId = (props.indexSet as IListItemData)?.index_set_id;
-      if (indexSetId === 'all') {
-        return SETTING_FIELDS.filter(field => field.id !== 'is_related_space');
-      }
-      return SETTING_FIELDS;
+      return indexSetId === 'all' ? SETTING_FIELDS.filter(field => field.id !== 'is_related_space') : SETTING_FIELDS;
+    });
+
+    /** 传给表格组件的受控可见列 colKey 列表：按当前视图可用字段过滤（「全部」视图无采集项来源列） */
+    const visibleColKeys = computed(() => {
+      const availableIds = new Set(settingFields.value.map(field => field.id));
+      return selectedFieldIds.value.filter(id => availableIds.has(id)).map(id => FIELD_ID_TO_COL_KEY_MAP[id] || id);
     });
 
     // 所有列定义
     const allColumns = computed(() => {
       const indexSetId = (props.indexSet as IListItemData)?.index_set_id;
-      return [
+      const showSpaceSource = indexSetId !== 'all';
+      const columns = [
         {
-          title: t('数据ID'),
-          colKey: 'bk_data_id',
-          width: 100,
-          ellipsis: true,
+          title: t('采集名 / 数据名'),
+          colKey: 'name',
           fixed: 'left',
+          width: 310,
+          ellipsisTitle: true,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => {
+            const logTypeIcon = LOG_TYPE_ICON_MAP[row.log_access_type || ''] || '';
+            const nameOperation = getCollectionNameOperation(row);
+            const name = row.name || '--';
+            const nameContent = (
+              <>
+                {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
+                {name}
+              </>
+            );
+            return (
+              <div class='collection-name-cell'>
+                {showSpaceSource && <span class={['space-source-bar', row.is_related_space ? 'related' : 'current']} />}
+                {logTypeIcon && (
+                  <span class='collection-type-icon'>
+                    <i class={logTypeIcon} />
+                  </span>
+                )}
+                <span class='collection-name-content'>
+                  {nameOperation ? (
+                    <button
+                      type='button'
+                      class='collection-name-link'
+                      v-log-overflow-tips
+                      onClick={() => handleEditOperation(row, nameOperation)}
+                    >
+                      {nameContent}
+                    </button>
+                  ) : (
+                    <span
+                      class='collection-name-link'
+                      role='link'
+                      aria-disabled='true'
+                      v-log-tooltip={{ content: t('无法打开采集项：{0}', [name]), delay: 300 }}
+                    >
+                      {nameContent}
+                    </span>
+                  )}
+                  <span class='collection-data-name'>
+                    {row.bk_data_id !== undefined && row.bk_data_id !== null && row.bk_data_id !== '' && (
+                      <span
+                        class='collection-data-id copyable-text'
+                        onClick={() => handleCopy(row.bk_data_id, t('复制 {0} 成功', [t('数据ID')]))}
+                      >
+                        [{row.bk_data_id}]
+                      </span>
+                    )}
+                    {row.name_en && (
+                      <span
+                        class='collection-data-name-text copyable-text'
+                        onClick={() => handleCopy(row.name_en, t('复制 {0} 成功', [t('数据名')]))}
+                      >
+                        {row.name_en}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </div>
+            );
+          },
         },
         {
-          title: t('采集名'),
-          colKey: 'name',
-          sorter: true,
-          sortType: 'all',
+          title: t('日用量 / 总用量'),
+          colKey: 'daily_usage',
+          width: 150,
           cell: (h: unknown, { row }: { row: ITableRowData }) => (
             <span
-              class='link'
-              onClick={() => {
-                const isBkDataOrEs = includesValue(['bkdata', 'es'], row.log_access_type);
-                const type = isBkDataOrEs || row.storage_cluster_id !== -1 ? 'view' : 'edit';
-                handleEditOperation(row, type);
-              }}
+              class='storage-usage-cell'
+              v-log-overflow-tips
             >
-              {row.storage_cluster_id === -1 && <span class='link-tag'>{t('未完成')}</span>}
-              {row.name}
+              {formatBytes(row.daily_usage)} / {formatBytes(row.total_usage)}
             </span>
           ),
-          fixed: 'left',
-          width: 220,
+        },
+        {
+          title: t('存储集群 / 过期时间'),
+          colKey: 'storage_display_name',
+          minWidth: 180,
           ellipsis: true,
+          ellipsisTitle: false,
+          filter: tableFilterOptions(IFilterValues.value.storage_display_name, false, { allLabel: t('全部') }),
+          cell: (h: unknown, { row }: { row: ITableRowData }) => {
+            const retentionText = row.retention ? `${row.retention} ${t('天')}` : '';
+            return (
+              <div class='double-line-cell'>
+                <span class='storage-meta-line'>
+                  <i class='bklog-icon bklog-jiqun-2 storage-meta-icon' />
+                  {row.storage_display_name ? (
+                    <span
+                      class='copyable-text storage-meta-text'
+                      v-log-overflow-tips
+                      onClick={() => handleCopy(row.storage_display_name, t('复制 {0} 成功', [t('存储集群')]))}
+                    >
+                      {row.storage_display_name}
+                    </span>
+                  ) : (
+                    <span class='storage-meta-text'>--</span>
+                  )}
+                </span>
+                <span class={{ 'storage-meta-line': true, 'text-disabled': row.status === 'stop' }}>
+                  <i class='bklog-icon bklog-shijian storage-meta-icon' />
+                  {retentionText ? (
+                    <span
+                      class='copyable-text storage-meta-text'
+                      v-log-overflow-tips
+                      onClick={() => handleCopy(retentionText, t('复制 {0} 成功', [t('过期时间')]))}
+                    >
+                      {retentionText}
+                    </span>
+                  ) : (
+                    <span class='storage-meta-text'>--</span>
+                  )}
+                </span>
+              </div>
+            );
+          },
         },
         {
-          title: t('日用量'),
-          colKey: 'daily_usage',
-          sorter: true,
-          sortType: 'all',
-          width: 100,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{formatBytes(row.daily_usage)}</span>,
+          title: t('接入类型'),
+          colKey: 'log_access_type',
+          width: 140,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => (
+            <span
+              class='cell-overflow-text'
+              v-log-overflow-tips
+            >
+              {row.log_access_type_name || '--'}
+            </span>
+          ),
+          filter: tableFilterOptions(GLOBAL_CATEGORIES_ENUM, false, { allLabel: t('全部') }),
         },
         {
-          title: t('总用量'),
-          colKey: 'total_usage',
-          sorter: true,
-          sortType: 'all',
-          width: 100,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{formatBytes(row.total_usage)}</span>,
+          title: (_h: unknown) => {
+            const isActive = filterValue.value.tags.length > 0;
+            return (
+              <ClusterFilter
+                title={t('标签')}
+                searchable
+                select={tagSelect.value}
+                selectList={filterLabelList.value}
+                toggle={() => handleToggleTagSelect()}
+                isActive={isActive}
+                onSelected={(v: string[]) => handleTagSelectChange(v)}
+                onSubmit={(v: string[]) => handleTagSubmit(v)}
+              />
+            );
+          },
+          colKey: 'tags',
+          className: 'tags-cell',
+          showTips: false,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => (
+            <TagMore
+              maxRows={2}
+              mode='label'
+              tags={row.tags || []}
+              rowData={row}
+              selectLabelList={selectLabelList.value}
+              onRefreshLabelList={() => fetchLabelList()}
+              onUpdateTags={(newTags: { [key: string]: unknown; name: string; }[]) => handleUpdateTags(row, newTags)}
+              v-slots={{
+                trigger: ({
+                  content,
+                  contentBounds,
+                  disabled,
+                  isEmpty,
+                  isOpen,
+                  triggerRef,
+                }: ITagMoreTriggerSlotData) => {
+                  if (disabled) {
+                    return (
+                      <div
+                        key='disabled-label-trigger'
+                        ref={triggerRef}
+                        class={[
+                          'tag-more-container tag-more-multi-line tag-more-select-trigger tag-more-label-select-trigger is-disabled',
+                          { 'is-empty': isEmpty },
+                        ]}
+                        v-log-tooltip={{
+                          content: t('停用状态下无法添加标签'),
+                          delay: 300,
+                        }}
+                      >
+                        {!isEmpty && (
+                          <span
+                            class='tag-more-trigger-frame'
+                            style={getTagMoreTriggerFrameStyle(contentBounds)}
+                          />
+                        )}
+                        {content}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key='active-label-trigger'
+                      ref={triggerRef}
+                      class={[
+                        'tag-more-container tag-more-multi-line tag-more-select-trigger',
+                        'tag-more-label-select-trigger',
+                        { 'is-empty': isEmpty, 'is-open': isOpen },
+                      ]}
+                    >
+                      {!isEmpty && (
+                        <span
+                          class='tag-more-trigger-frame'
+                          style={getTagMoreTriggerFrameStyle(contentBounds)}
+                        />
+                      )}
+                      {content}
+                    </div>
+                  );
+                },
+              }}
+            />
+          ),
+          width: 200,
         },
         {
           title: t('存储名'),
           colKey: 'bk_data_name',
           width: 180,
           ellipsis: true,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => {
+            if (!row.bk_data_name) {
+              return <span>--</span>;
+            }
+            return (
+              <span
+                class='cell-overflow-text copyable-text'
+                v-log-overflow-tips
+                onClick={() => handleCopy(row.bk_data_name, t('复制 {0} 成功', [t('存储名')]))}
+              >
+                {row.bk_data_name}
+              </span>
+            );
+          },
+        },
+        {
+          title: t('采集状态'),
+          colKey: 'status',
+          width: 100,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => renderStatus(row),
+          filter: tableFilterOptions(STATUS_ENUM_FILTER, false, { allLabel: t('全部'), compact: true }),
+        },
+        {
+          title: t('最近更新'),
+          colKey: 'updated_by',
+          width: 180,
+          filter: tableFilterOptions(IFilterValues.value.updated_by, false, { allLabel: t('全部') }),
+          cell: (h: unknown, { row }: { row: ITableRowData }) => (
+            <div class='double-line-cell'>
+              <span v-log-overflow-tips>{getName(row.updated_by)}</span>
+              <span v-log-overflow-tips>{row.updated_at || '--'}</span>
+            </div>
+          ),
         },
         {
           title: t('所属索引集'),
@@ -900,7 +1359,7 @@ export default defineComponent({
           width: 240,
           cell: (h: unknown, { row }: { row: ITableRowData }) => renderParentIndexSetCell(row),
         },
-        ...(indexSetId !== 'all'
+        ...(showSpaceSource
           ? [
               {
                 title: t('采集项来源'),
@@ -926,103 +1385,30 @@ export default defineComponent({
             ]
           : []),
         {
-          title: t('接入类型'),
-          colKey: 'log_access_type',
-          width: 140,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{row.log_access_type_name || '--'}</span>,
-          filter: tableFilterOptions(GLOBAL_CATEGORIES_ENUM, false, { allLabel: t('全部') }),
-        },
-        {
           title: t('日志类型'),
           colKey: 'collector_scenario_id',
           width: 100,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => <span>{row.collector_scenario_name || '--'}</span>,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => (
+            <span
+              class='cell-overflow-text'
+              v-log-overflow-tips
+            >
+              {row.collector_scenario_name || '--'}
+            </span>
+          ),
           filter: tableFilterOptions(COLLECTOR_SCENARIO_ENUM, false, { allLabel: t('全部') }),
         },
         {
-          title: t('集群名'),
-          colKey: 'storage_display_name',
-          minWidth: 140,
-          ellipsis: true,
-          filter: tableFilterOptions(IFilterValues.value.storage_display_name, false, { allLabel: t('全部') }),
-        },
-        {
-          title: t('过期时间'),
-          colKey: 'retention',
-          cell: (h: unknown, { row }: { row: ITableRowData }) => (
-            <span class={{ 'text-disabled': row.status === 'stop' }}>
-              {row.retention ? `${row.retention} ${t('天')}` : '--'}
-            </span>
-          ),
-          width: 100,
-        },
-        {
-          title: (_h: unknown) => {
-            const isActive = filterValue.value.tags.length > 0;
-            return (
-              <ClusterFilter
-                title={t('标签')}
-                searchable
-                select={tagSelect.value}
-                selectList={filterLabelList.value}
-                toggle={() => handleToggleTagSelect()}
-                isActive={isActive}
-                onSelected={(v: string[]) => handleTagSelectChange(v)}
-                onSubmit={(v: string[]) => handleTagSubmit(v)}
-              />
-            );
-          },
-          colKey: 'tags',
-          showTips: false,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => (
-            <TagMore
-              mode='label'
-              tags={row.tags || []}
-              rowData={row}
-              selectLabelList={selectLabelList.value}
-              title={t('标签')}
-              onRefreshLabelList={() => fetchLabelList()}
-              onUpdateTags={(newTags: { [key: string]: unknown; name: string; }[]) => handleUpdateTags(row, newTags)}
-            />
-          ),
-          width: 200,
-        },
-        {
-          title: t('采集状态'),
-          colKey: 'status',
-          width: 100,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => renderStatus(row),
-          filter: tableFilterOptions(STATUS_ENUM_FILTER, false, { allLabel: t('全部'), compact: true }),
-        },
-        {
-          title: t('创建人'),
+          title: t('创建'),
           colKey: 'created_by',
-          width: 100,
-          cell: (h: unknown, { row }: { row: ITableRowData }) => getName(row.created_by),
+          width: 180,
           filter: tableFilterOptions(IFilterValues.value.created_by, false, { allLabel: t('全部') }),
-        },
-        {
-          title: t('创建时间'),
-          colKey: 'created_at',
-          sorter: true,
-          sortType: 'all',
-          width: 200,
-          ellipsis: true,
-        },
-        {
-          title: t('更新人'),
-          width: 100,
-          colKey: 'updated_by',
-          cell: (h: unknown, { row }: { row: ITableRowData }) => getName(row.updated_by),
-          filter: tableFilterOptions(IFilterValues.value.updated_by, false, { allLabel: t('全部') }),
-        },
-        {
-          title: t('更新时间'),
-          colKey: 'updated_at',
-          sorter: true,
-          sortType: 'all',
-          width: 200,
-          ellipsis: true,
+          cell: (h: unknown, { row }: { row: ITableRowData }) => (
+            <div class='double-line-cell'>
+              <span v-log-overflow-tips>{getName(row.created_by)}</span>
+              <span v-log-overflow-tips>{row.created_at || '--'}</span>
+            </div>
+          ),
         },
         {
           title: t('操作'),
@@ -1077,32 +1463,31 @@ export default defineComponent({
                     {t('编辑')}
                   </span>
                 )}
-                {!isRelatedSpace && <span class='bk-icon icon-more more-btn table-more-btn' />}
-                <div
-                  style={{ display: 'none' }}
-                  class='row-menu-popover'
-                >
-                  <div class='row-menu-content'>
-                    {renderMenu(row).map(item => (
-                      <span
-                        key={item.key}
-                        v-cursor={{ active: !row.permission?.[editKey] }}
-                        class={{
-                          'menu-item': true,
-                          disabled: !getOperatorCanClick(row, item.key),
-                        }}
-                        onClick={() => handleMenuClick(item.key, row)}
-                      >
-                        {item.label}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                {!isRelatedSpace && (
+                  <RowMoreMenu
+                    key={`${row.log_access_type}-${getRowUniqueId(row)}`}
+                    items={renderMenu(row).map(item => ({
+                      ...item,
+                      disabled: !getOperatorCanClick(row, item.key),
+                    }))}
+                    hasPermission={!!row.permission?.[editKey]}
+                    onSelect={(key: string) => handleMenuClick(key, row)}
+                  />
+                )}
               </div>
             );
           },
         },
       ];
+      // 合并本地存储的列宽个人设置
+      return columns.map(col => {
+        const storedWidth = col.colKey ? columnsWidthSetting.value[col.colKey] : undefined;
+        return {
+          ...col,
+          ...(storedWidth ? { width: storedWidth } : {}),
+          sorter: false,
+        };
+      });
     });
 
     /**
@@ -1125,6 +1510,65 @@ export default defineComponent({
       getTableList();
     };
 
+    /** 将 bk-search-select 选中值转换为列表接口 conditions */
+    const getSearchConditions = (): IFilterCondition[] => {
+      const conditionMap = new Map<string, Set<number | string>>();
+      const queryValues = new Set<string>();
+      const searchFieldIds = new Set(searchFieldOptions.map(field => field.id));
+
+      for (const item of searchSelectValues.value) {
+        if (!searchFieldIds.has(item.id)) {
+          if (item.id) {
+            queryValues.add(item.id);
+          }
+          continue;
+        }
+
+        const values = item.values || [];
+        if (!values.length) {
+          continue;
+        }
+        const conditionValues = conditionMap.get(item.id) || new Set<number | string>();
+        for (const value of values) {
+          conditionValues.add(value.id);
+        }
+        conditionMap.set(item.id, conditionValues);
+      }
+
+      const fieldConditions = Array.from(conditionMap.entries()).map(([key, values]) => ({
+        key,
+        value: Array.from(values),
+      }));
+      if (queryValues.size > 0) {
+        fieldConditions.push({ key: 'query', value: Array.from(queryValues) });
+      }
+      return fieldConditions;
+    };
+
+    /** 合并同 key 的数组条件 */
+    const mergeRequestConditions = (requestConditions: IFilterCondition[]): IFilterCondition[] => {
+      const conditionMap = new Map<string, Set<number | string>>();
+
+      for (const condition of requestConditions) {
+        const conditionValues = conditionMap.get(condition.key) || new Set<number | string>();
+        const values = Array.isArray(condition.value) ? condition.value : [condition.value];
+        for (const value of values) {
+          if (value !== '') {
+            conditionValues.add(value);
+          }
+        }
+        if (conditionValues.size > 0) {
+          conditionMap.set(condition.key, conditionValues);
+        }
+      }
+
+      const fieldConditions = Array.from(conditionMap.entries()).map(([key, values]) => ({
+        key,
+        value: Array.from(values),
+      }));
+      return fieldConditions;
+    };
+
     watch(
       () => listLoading.value,
       (val: boolean) => {
@@ -1137,22 +1581,24 @@ export default defineComponent({
     );
 
     watch(
-      () => props.indexSet,
+      () => (props.indexSet as IListItemData)?.index_set_id,
       () => {
-        // 清空过滤条件
-        conditions.value = [];
+        // 归属属于个人设置，切换索引集时保持不重置（「全部」视图下不生效但保留存储值）
+        const effectiveSource = getEffectiveSource();
+        // 清空其他过滤条件，保留归属条件
+        conditions.value = effectiveSource ? [{ key: 'collector_source', value: [effectiveSource] }] : [];
         filterValue.value = {
           log_access_type: '',
           collector_scenario_id: '',
-          storage_cluster_name: '',
+          storage_display_name: '',
           status: '',
           created_by: '',
           updated_by: '',
           tags: [],
-          is_related_space: '',
+          is_related_space: effectiveSource,
         };
         tagSelect.value = ['all'];
-        searchKey.value = '';
+        searchSelectValues.value = [];
         reloadList();
         getCollectorFieldEnums();
       },
@@ -1285,15 +1731,16 @@ export default defineComponent({
       tenantManager.on('userInfoUpdated', handleUserInfoUpdated);
       getCollectorFieldEnums();
       fetchLabelList();
+      getTableList();
       nextTick(() => {
         if (!authGlobalInfo.value) {
           checkCreateAuth();
         }
         // 初始化时计算表格最大高度
         calculateMaxTableHeight();
+        syncTableToolWrap();
         // 监听窗口大小变化
         window.addEventListener('resize', handleWindowResize);
-        document.addEventListener('mousedown', handleDocumentMouseDown, true);
       });
     });
 
@@ -1306,7 +1753,6 @@ export default defineComponent({
       isUnmounted = true;
       // 移除窗口大小变化监听
       window.removeEventListener('resize', handleWindowResize);
-      document.removeEventListener('mousedown', handleDocumentMouseDown, true);
       listInterfaceCancel.value?.();
     });
 
@@ -1378,10 +1824,12 @@ export default defineComponent({
             stopCollectStatusTimer();
             return;
           }
-          const isHasRunning = res.data.filter((item: { status: string; }) => item.status === 'running').length > 0;
+          const shouldContinuePolling =
+            res.data.filter((item: { status: string; }) => ['running', 'unknown'].includes(item.status)).length > 0;
           tableList.value = tableList.value.map(item => {
             const info = res.data.find((val: { collector_id: string|number|undefined; }) => val.collector_id === item.collector_config_id);
-            const { status_name, status } = info || {};
+            if (!info?.status) return item;
+            const { status_name, status } = info;
             return {
               ...item,
               status,
@@ -1389,15 +1837,15 @@ export default defineComponent({
             };
           });
 
-          // 如果还有运行中的状态，则10s后继续轮询
-          if (isHasRunning) {
+          // 如果还有部署中或未知状态，则10s后继续轮询
+          if (shouldContinuePolling) {
             // 清除之前的定时器（如果存在）
             stopCollectStatusTimer();
             collectStatusTimer = setTimeout(() => {
               getCollectStatus(collectorConfigIdList);
             }, 10000);
           } else {
-            // 没有运行中的状态，停止轮询
+            // 没有部署中或未知状态，停止轮询
             stopCollectStatusTimer();
           }
         })
@@ -1411,23 +1859,22 @@ export default defineComponent({
      * 获取列表数据
      */
     const getTableList = async () => {
+      const requestSerial = ++listRequestSerial;
       try {
         listInterfaceCancel.value?.();
+        isCancelToken.value = false;
         listLoading.value = true;
-        tableList.value = [];
         const { current, pageSize } = pagination.value;
         const params: Record<string, unknown> = {
           space_uid: spaceUid.value,
           page: current,
           pagesize: pageSize,
+          ordering: getOrdering(sortConfig.value),
         };
 
-        if (searchKey.value) {
-          params.keyword = searchKey.value;
-        }
-
-        if (conditions.value.length > 0) {
-          params.conditions = conditions.value;
+        const requestConditions = mergeRequestConditions([...conditions.value, ...getSearchConditions()]);
+        if (requestConditions.length > 0) {
+          params.conditions = requestConditions;
         }
 
         const indexSetId = (props.indexSet as IListItemData)?.index_set_id;
@@ -1445,10 +1892,12 @@ export default defineComponent({
           {
             cancelToken: new CancelToken(c => {
               listInterfaceCancel.value = c;
-              isCancelToken.value = true;
             }),
           },
         );
+        if (isUnmounted || requestSerial !== listRequestSerial) {
+          return;
+        }
         listLoading.value = false;
         tableList.value = ((res.data?.list || []) as ITableRowData[]).map(item => {
           const localParentIndexSet = getLocalParentIndexSet(item);
@@ -1463,17 +1912,14 @@ export default defineComponent({
           };
         });
         pagination.value.total = res.data?.total || 0;
-        // 收集索引集ID并保存原始数据顺序
+        // 收集索引集ID
         const indexSetIds: Array<number | string> = [];
         const collectorConfigIds: Array<number | string> = [];
-        originalOrderMap.value = new Map();
 
-        for (let index = 0; index < tableList.value.length; index++) {
-          const item = tableList.value[index];
+        for (const item of tableList.value) {
           item.collector_config_id && collectorConfigIds.push(item.collector_config_id);
           if (item.index_set_id !== null) {
             indexSetIds.push(item.index_set_id);
-            originalOrderMap.value.set(item.index_set_id, index);
           }
         }
         // 获取存储用量 & 状态
@@ -1507,8 +1953,18 @@ export default defineComponent({
           }
         }
       } catch (error) {
+        if (isUnmounted || requestSerial !== listRequestSerial) {
+          return;
+        }
+        const cancelled = axios.isCancel(error);
+        isCancelToken.value = cancelled;
+        if (cancelled) {
+          return;
+        }
         listLoading.value = false;
-        !isCancelToken.value && console.log('获取列表数据失败:', error, isCancelToken.value);
+        tableList.value = [];
+        pagination.value.total = 0;
+        console.log('获取列表数据失败:', error);
       }
     };
 
@@ -1550,8 +2006,16 @@ export default defineComponent({
           },
         });
         if (res.data) {
-          const createdByList = res.data.created_by || [];
-          const updatedByList = res.data.updated_by || [];
+          const fieldEnums = res.data as ICollectorFieldEnumsResponse;
+          const createdByList = fieldEnums.created_by || [];
+          const updatedByList = fieldEnums.updated_by || [];
+          collectorSearchEnums.value = {
+            name: fieldEnums.name || [],
+            name_en: fieldEnums.name_en || [],
+            bk_data_id: fieldEnums.bk_data_id || [],
+            storage_display_name: fieldEnums.storage_display_name || [],
+            bk_data_name: fieldEnums.bk_data_name || [],
+          };
 
           // 提取所有用户ID并去重
           const createdByUserIds = extractUserIds(createdByList);
@@ -1651,11 +2115,18 @@ export default defineComponent({
       // 前置校验：视觉禁用的菜单项，点击也不应执行
       if (!getOperatorCanClick(row, key)) return;
 
-      currentRow.value = row;
       // 关闭所有 tippy 实例
       for (const instance of tippyInstances) {
         instance?.hide();
       }
+
+      if (key === 'data_processing') {
+        if (!checkCollectionManageAuth(row)) return;
+        processingCollector.value = row;
+        return;
+      }
+
+      currentRow.value = row;
 
       // 启用
       if (key === 'start') {
@@ -1746,6 +2217,8 @@ export default defineComponent({
     const handlePageChange = (pageInfo: IPaginationInfo) => {
       pagination.value.current = pageInfo.current;
       pagination.value.pageSize = pageInfo.pageSize;
+      // 页大小为个人设置，变更即持久化
+      updateSetting({ pageSize: pageInfo.pageSize });
       getTableList();
     };
 
@@ -1830,37 +2303,56 @@ export default defineComponent({
      * @param filters - 过滤对象
      */
     const handleFilterChange = (filters: Record<string, string | string[]>) => {
-      // 同步更新 filterValue
-      filterValue.value = { ...filterValue.value, ...filters };
+      const nextFilters = { ...filterValue.value, ...filters };
+      filterValue.value = nextFilters;
 
-      // 创建新的搜索条件数组
       const newConditions: IFilterCondition[] = [];
-
-      // 保留 tags 条件（由 ClusterFilter 管理）
-      const tagsFilter = filterValue.value.tags;
-      if (Array.isArray(tagsFilter) && tagsFilter.length > 0) {
-        newConditions.push({ key: 'tags', value: tagsFilter });
-      }
-
-      for (const key of Object.keys(filters || {})) {
-        const value = filters[key];
-        if (key === 'tags') continue; // tags 由 ClusterFilter 单独管理
-        if (key === 'is_related_space') {
-          // 采集项来源过滤，使用 collector_source 作为 key
-          if (value) {
-            newConditions.push({ key: 'collector_source', value: [value as string] });
+      for (const [key, value] of Object.entries(nextFilters)) {
+        if (key === 'tags') {
+          if (Array.isArray(value) && value.length > 0) {
+            newConditions.push({ key: 'tags', value });
           }
-        } else if (value) {
-          newConditions.push({
-            key,
-            value: [value as string],
-          });
+          continue;
         }
+
+        const values = Array.isArray(value) ? value : value ? [value] : [];
+        if (values.length === 0) continue;
+        newConditions.push({
+          key: key === 'is_related_space' ? 'collector_source' : key,
+          value: values,
+        });
       }
 
-      // 更新搜索条件和过滤条件
       conditions.value = newConditions;
-      // 重新获取表格数据
+      reloadList();
+    };
+
+    /** 切换采集项归属 */
+    const handleSourceFilterChange = (value: string) => {
+      // 归属为个人设置，变更即持久化
+      sourceSetting.value = value;
+      updateSetting({ source: value });
+      handleFilterChange({ is_related_space: value });
+    };
+    /** 同步排序字段下拉框的临时值 */
+    const syncSortFieldDraft = (sortBy: string, callback?: () => void) => {
+      if (sortFieldDraft.value === sortBy) {
+        callback?.();
+        return;
+      }
+      isSyncingSortFieldDraft = true;
+      sortFieldDraft.value = sortBy;
+      nextTick(() => {
+        isSyncingSortFieldDraft = false;
+        callback?.();
+      });
+    };
+
+    const applySortChange = (sortInfo: ISortConfig): void => {
+      sortConfig.value = sortInfo;
+      syncSortFieldDraft(sortInfo.sortBy || 'name');
+      // 排序为个人设置，变更即持久化
+      updateSetting({ sortBy: sortInfo.sortBy, descending: !!sortInfo.descending });
       reloadList();
     };
 
@@ -1869,62 +2361,81 @@ export default defineComponent({
      * @param sortInfo - 排序信息
      */
     const sortChange = (sortInfo: ISortConfig): void => {
-      sortConfig.value = sortInfo;
-      handleSort(sortInfo);
-    };
-
-    /**
-     * 将日期字符串转换为时间戳
-     * @param dateStr - 日期字符串，格式如 "2025-11-21 03:43:19+0800"
-     * @returns 时间戳，如果转换失败返回 0
-     */
-    const parseDateToTimestamp = (dateStr: string | undefined | null): number => {
-      if (!dateStr) return 0;
-      try {
-        const date = new Date(dateStr);
-        return Number.isNaN(date.getTime()) ? 0 : date.getTime();
-      } catch {
-        return 0;
+      const isSameSort =
+        sortInfo.sortBy === sortConfig.value.sortBy && !!sortInfo.descending === !!sortConfig.value.descending;
+      if (isSameSort) {
+        return;
       }
-    };
 
-    /**
-     * 处理表格排序
-     * @param sort - 排序配置
-     */
-    const handleSort = (sort: ISortConfig): void => {
-      if (sort?.sortBy) {
-        const { descending, sortBy } = sort;
-        tableList.value = [...tableList.value].sort((a, b) => {
-          let aValue: number | string = a[sortBy] as number | string;
-          let bValue: number | string = b[sortBy] as number | string;
-
-          // 处理日期字段：转换为时间戳
-          if (sortBy === 'created_at' || sortBy === 'updated_at') {
-            aValue = parseDateToTimestamp(aValue as string);
-            bValue = parseDateToTimestamp(bValue as string);
-          } else if (sortBy === 'name') {
-            // 处理 name 字段：字符串比较
-            aValue = (aValue as string) || '';
-            bValue = (bValue as string) || '';
-            const comparison = (aValue as string).localeCompare(bValue as string);
-            return descending ? -comparison : comparison;
-          }
-
-          // 其他字段：数值比较
-          const result = descending ? Number(bValue) - Number(aValue) : Number(aValue) - Number(bValue);
-          return result;
-        });
-      } else {
-        // 取消排序，恢复原始顺序
-        if (originalOrderMap.value.size > 0) {
-          tableList.value = [...tableList.value].sort((a, b) => {
-            const aOrder = originalOrderMap.value.get(a.index_set_id) ?? 0;
-            const bOrder = originalOrderMap.value.get(b.index_set_id) ?? 0;
-            return aOrder - bOrder;
+      const isSwitchingToUsageSort =
+        sortInfo.sortBy &&
+        ['daily_usage', 'total_usage'].includes(sortInfo.sortBy) &&
+        sortInfo.sortBy !== sortConfig.value.sortBy;
+      if (isSwitchingToUsageSort) {
+        pendingUsageSortInfo.value = sortInfo;
+        nextTick(() => {
+          syncSortFieldDraft(sortConfig.value.sortBy || 'name', () => {
+            usageSortPopoverRef.value?.show();
           });
-        }
+        });
+        return;
       }
+      applySortChange(sortInfo);
+    };
+
+    const handleConfirmUsageSort = () => {
+      const sortInfo = pendingUsageSortInfo.value;
+      pendingUsageSortInfo.value = null;
+      if (sortInfo) {
+        applySortChange(sortInfo);
+      }
+      usageSortPopoverRef.value?.hide();
+    };
+
+    const handleCancelUsageSort = () => {
+      pendingUsageSortInfo.value = null;
+      syncSortFieldDraft(sortConfig.value.sortBy || 'name');
+      usageSortPopoverRef.value?.hide();
+    };
+
+    /** 使用工具栏选择的字段和方向排序 */
+    const handleToolbarSortChange = (sortBy: string, direction: string) => {
+      sortChange({ sortBy, descending: direction === 'desc' });
+    };
+
+    /** 切换排序字段时采用该字段在 sort.text 中约定的默认方向 */
+    const handleToolbarSortFieldChange = (sortBy: string) => {
+      if (isSyncingSortFieldDraft) {
+        return;
+      }
+      const fieldOption = sortFieldOptions.find(item => item.id === sortBy);
+      handleToolbarSortChange(sortBy, fieldOption?.defaultDirection || 'asc');
+    };
+
+    /**
+     * 字段设置变更：colKey 列表转字段 id 后持久化
+     * @param colKeys - 表格组件确认的可见列 colKey 列表
+     */
+    const handleSettingChange = (colKeys: string[]) => {
+      const fieldIds = colKeys.map(colKey => COL_KEY_TO_FIELD_ID_MAP[colKey] || colKey);
+      selectedFieldIds.value = fieldIds;
+      updateSetting({ selectedFields: fieldIds });
+    };
+
+    /**
+     * 列宽变更：浅比较避免拖拽中的无效写入，变化时持久化
+     * @param columnsWidth - 各列最新宽度 { [colKey]: number }
+     */
+    const handleColumnResizeChange = (columnsWidth: Record<string, number>) => {
+      const prev = columnsWidthSetting.value;
+      const keys = Object.keys(columnsWidth);
+      const isUnchanged =
+        keys.length === Object.keys(prev).length && keys.every(key => prev[key] === columnsWidth[key]);
+      if (isUnchanged) {
+        return;
+      }
+      columnsWidthSetting.value = { ...columnsWidth };
+      updateSetting({ columnsWidth: columnsWidthSetting.value });
     };
 
     /**
@@ -1932,7 +2443,7 @@ export default defineComponent({
      * @returns 是否有过滤条件
      */
     const hasFilterOrSearch = computed(() => {
-      const hasSearch = searchKey.value && searchKey.value !== '' && searchKey.value !== '1201';
+      const hasSearch = searchSelectValues.value.length > 0;
       const hasFilter = conditions.value.length > 0;
       return hasSearch || hasFilter;
     });
@@ -1946,10 +2457,22 @@ export default defineComponent({
     const handleEmptyOperation = (type: string) => {
       if (type === 'clear-filter') {
         conditions.value = [];
-        filterValue.value.tags = [];
+        filterValue.value = {
+          log_access_type: '',
+          collector_scenario_id: '',
+          storage_display_name: '',
+          status: '',
+          created_by: '',
+          updated_by: '',
+          tags: [],
+          is_related_space: '',
+        };
         tagSelect.value = ['all'];
+        // 用户主动清空筛选时同步清空归属个人设置
+        sourceSetting.value = '';
+        updateSetting({ source: '' });
       }
-      searchKey.value = '';
+      searchSelectValues.value = [];
       reloadList();
     };
 
@@ -1964,8 +2487,23 @@ export default defineComponent({
             <span class='table-header-count'>{(props.indexSet as IListItemData)?.index_count || 0}</span>
           </div>
         </div>
-        <div class='v2-log-collection-table-tool'>
-          <div class='tool-btns'>
+        <div
+          ref={tableToolRef}
+          class={{
+            'v2-log-collection-table-tool': true,
+            'is-wrapped': isToolWrapped.value,
+          }}
+        >
+          <div class='tool-leading'>
+          <div
+            class='tool-btns'
+            onMouseenter={() => {
+              void preloadCollectionCreateView();
+            }}
+            onFocusin={() => {
+              void preloadCollectionCreateView();
+            }}
+          >
             <TButton
               icon={() => <AddIcon size='18px' />}
               theme='primary'
@@ -1987,31 +2525,148 @@ export default defineComponent({
 
                 theme='primary'
                 v-cursor={{ active: isAllowedCreate }}
+                icon={() => <i class='bklog-icon bklog-link-guanlian' />}
                 disabled={!collectProject.value || isLoading.value || isAllowedCreate === null}
                 v-show={(props.indexSet as IListItemData)?.index_set_id !== 'all'} variant={(true) ? 'outline' : 'base'}
               >
-                <i class='bklog-icon bklog-link-guanlian' />
                 {t('关联采集项管理')}
               </TButton>
             </AddExistingCollectDialog>
           </div>
-          <t-input
-            class='tool-search-select'
-            value={searchKey.value}
-            placeholder={t('搜索 数据ID、采集名、存储名')}
-            clearable
-            v-slots={{ suffix: () => <i class='bk-icon icon-search' onClick={() => reloadList()} /> }}
-            onChange={(val: string) => {
-              searchKey.value = val;
-            }}
-            onClear={() => {
-              searchKey.value = '';
-              reloadList();
-            }}
-            onEnter={() => {
-              reloadList();
-            }}
-          />
+            {(props.indexSet as IListItemData)?.index_set_id !== 'all' && (
+              <div class='source-filter-group'>
+                <span class='source-filter-label'>{t('归属')}</span>
+                <span class='source-filter-tabs'>
+                  {sourceFilterOptions.map((item, index) => (
+                    <span
+                      key={item.value || 'all'}
+                      class={{
+                        'source-filter-tab': true,
+                        active: filterValue.value.is_related_space === item.value,
+                        'hide-divider':
+                          filterValue.value.is_related_space === item.value ||
+                          filterValue.value.is_related_space === sourceFilterOptions[index + 1]?.value,
+                      }}
+                      onClick={() => handleSourceFilterChange(item.value)}
+                    >
+                      {item.className && <i class={['source-filter-dot', item.className]} />}
+                      {item.label}
+                    </span>
+                  ))}
+                </span>
+              </div>
+            )}
+          </div>
+          <div class='tool-trailing'>
+            <div class='toolbar-sort-select'>
+              <BklogPopover
+                class='usage-sort-popover-trigger'
+                ref={usageSortPopoverRef}
+                trigger='manual'
+                contentClass='usage-sort-confirm'
+                options={
+                  {
+                    placement: 'top',
+                    theme: 'bklog-basic-light',
+                    interactive: true,
+                    maxWidth: 288,
+                    appendTo: document.body,
+                    onHidden: () => {
+                      pendingUsageSortInfo.value = null;
+                      syncSortFieldDraft(sortConfig.value.sortBy || 'name');
+                    },
+                  } as any
+                }
+                v-slots={{
+                  content: () => (
+                    <div>
+                      <div class='usage-sort-confirm-message'>
+                        {t('按用量排序需要实时请求集群使用情况，需等待较长时间，点击确认执行')}
+                      </div>
+                      <div class='usage-sort-confirm-actions'>
+                        <TButton
+                          size='small'
+                          theme='primary'
+                          onClick={handleConfirmUsageSort}
+                        >
+                          {t('确认')}
+                        </TButton>
+                        <TButton theme="default"
+                          size='small'
+                          onClick={handleCancelUsageSort}
+                        >
+                          {t('取消')}
+                        </TButton>
+                      </div>
+                    </div>
+                  ),
+                }}
+              >
+                <TSelect
+                  class='sort-field-select'
+                  clearable={false}
+                  disabled={isLoading.value}
+                  value={sortFieldDraft.value}
+                  popupProps={{ attach: 'body', overlayInnerStyle: { minWidth: 'max-content' } }}
+                  v-slots={{
+                    prefixIcon: () => <i class='bklog-icon bklog-paixu toolbar-sort-icon' aria-hidden='true' />,
+                  }}
+                  onChange={(value: string) => handleToolbarSortFieldChange(value)}
+                >
+                  {sortFieldOptions.map(item => (
+                    <TOption
+                      key={item.id}
+                      value={item.id}
+                      label={item.name}
+                    />
+                  ))}
+                </TSelect>
+              </BklogPopover>
+              <TSelect
+                class={{
+                  'sort-direction-select': true,
+                  'is-name-sort': sortConfig.value.sortBy === 'name',
+                }}
+                clearable={false}
+                disabled={isLoading.value}
+                value={sortConfig.value.descending ? 'desc' : 'asc'}
+                popupProps={{
+                  attach: 'body',
+                  overlayClassName: 'toolbar-sort-direction-popup',
+                  overlayInnerStyle: { width: 'max-content', minWidth: '0' },
+                }}
+                onChange={(value: string) => handleToolbarSortChange(sortConfig.value.sortBy || 'name', value)}
+              >
+                {() => sortDirectionOptions.value.map(item => (
+                  <TOption
+                    key={item.id}
+                    value={item.id}
+                    label={item.name}
+                  >
+                    <span class='sort-direction-option-tag'>{item.name}</span>
+                  </TOption>
+                ))}
+              </TSelect>
+            </div>
+            <bk-search-select
+              data={searchSelectData.value}
+              ext-cls='tool-search-select'
+              placeholder={t('搜索 数据 ID、采集名、数据名、存储集群、存储名')}
+              show-condition={false}
+              show-popover-tag-change={false}
+              values={searchSelectValues.value}
+              clearable
+              onChange={(values: ISearchSelectValue[]) => {
+                searchSelectValues.value = values;
+                reloadList();
+              }}
+              onClear={() => {
+                searchSelectValues.value = [];
+                reloadList();
+              }}
+              onSearch={reloadList}
+            />
+          </div>
         </div>
         <div
           ref={tableMainRef}
@@ -2019,6 +2674,7 @@ export default defineComponent({
         >
           <TableComponent
             class='log-collection-table'
+            resizable={true}
             columns={allColumns.value}
             data={tableList.value}
             sortConfig={sortConfig.value}
@@ -2027,33 +2683,35 @@ export default defineComponent({
             pagination={pagination.value}
             height={tableList.value.length === 0 ? HEIGHT_CONSTANTS.MIN_TABLE_HEIGHT : undefined}
             maxHeight={tableList.value.length > 0 ? maxTableHeight.value : undefined}
+            rowHeight={64}
             onSortChange={sortChange}
             onFilterChange={handleFilterChange}
             filterValue={filterValue.value}
             onEmptyClick={handleEmptyOperation}
             colKeyMap={FIELD_ID_TO_COL_KEY_MAP}
             settingFields={settingFields.value}
+            visibleColKeys={visibleColKeys.value}
+            onSettingChange={handleSettingChange}
+            onColumnResizeChange={handleColumnResizeChange}
             emptyType={emptyType.value}
           />
 
-          {/* 一键检测弹窗 */}
-          <t-drawer
-            v-slots={{
-              header: () => <span class='title'>{t('一键检测')}</span>,
-              body: () => (isShowDetection.value) ? <div class='check-info'>{checkInfo.value}</div> : null,
-            }}
-            size={typeof (800) === 'number' ? (800) + 'px' : (800)}
-            drawerClassName={['bklog-compat-drawer', 'collection-report-detail'].filter(Boolean).join(' ')}
-            closeOnOverlayClick={true}
-            closeOnEscKeydown={true}
-            closeBtn={true}
-            footer={false}
-            attach={'body'}
-            visible={isShowDetection.value}
-            onClose={() => (() => {
-              isShowDetection.value = false;
-            })()}
-          />
+          {isShowDetection.value ? (
+            <TDrawer
+              drawerClassName='collection-report-detail'
+              visible={isShowDetection.value}
+              size='800px'
+              placement='right'
+              footer={false}
+              attach='body'
+              header={t('一键检测')}
+              onClose={() => {
+                isShowDetection.value = false;
+              }}
+            >
+              <div class='check-info'>{checkInfo.value}</div>
+            </TDrawer>
+          ) : null}
           {/* 停用 */}
           <CollectIssuedSlider
             isShow={showCollectIssuedSlider.value}
@@ -2071,6 +2729,14 @@ export default defineComponent({
             onRefresh={() => {
               reloadList();
               showCollectIssuedSlider.value = false;
+            }}
+          />
+          <DataProcessingDialog
+            visible={!!processingCollector.value}
+            collectorConfigId={processingCollector.value?.collector_config_id ?? ''}
+            bkDataId={processingCollector.value?.bk_data_id ?? ''}
+            onClose={() => {
+              processingCollector.value = null;
             }}
           />
           <StopTypeDialog
