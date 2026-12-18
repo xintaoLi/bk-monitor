@@ -7324,6 +7324,12 @@
       "targetSha256": "e25e49c15a4c279a0f6586063e645daf9394ec4e6f4f0ef728c5d6e534d3c928"
     },
     {
+      "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
+      "target": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
+      "sourceSha256": "6ec2000b1958ed9548df378a3fbf74eb85867b52997cd796882b65c04544f45a",
+      "targetSha256": "6ec2000b1958ed9548df378a3fbf74eb85867b52997cd796882b65c04544f45a"
+    },
+    {
       "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.tsx",
       "target": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.tsx",
       "sourceSha256": "27df808a48ca59f509049997b8a265f2da1d60c2e1673d286de4b5516cfa0bd2",
@@ -7982,14 +7988,6 @@
       "sourceSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510",
       "targetSha256": "113d488bdb07563dd5996222c87848161f13529a58ce8e53f1bb6c5e88838510",
       "previousTarget": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.scss",
-      "reason": "Both quick subscription drawers use the shared overlay layout for a scrollable form, fixed actions and send confirmation."
-    },
-    {
-      "source": "views/retrieve-v3/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
-      "target": "shared/styles/theme/components/overlays.scss",
-      "sourceSha256": "6ec2000b1958ed9548df378a3fbf74eb85867b52997cd796882b65c04544f45a",
-      "targetSha256": "6ec2000b1958ed9548df378a3fbf74eb85867b52997cd796882b65c04544f45a",
-      "previousTarget": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
       "reason": "Both quick subscription drawers use the shared overlay layout for a scrollable form, fixed actions and send confirmation."
     }
   ]

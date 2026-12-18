@@ -32,6 +32,7 @@ import EmailConfig from './email-config/index';
 import SendConfig from './send-config/index';
 
 import { useRoute } from "vue-router";
+import './index.scss';
 
 export default defineComponent({
   name: 'SubscriptionForm',
@@ -98,7 +99,7 @@ export default defineComponent({
       getValue,
     });
     return () => (
-      <div class='quick-create-subscription-slider-container'>
+      <div class='quick-create-subscription-slider-container workspace-subscription-form'>
         <subscription-content
           ref={subscriptionContentRef}
           index-id={props.indexId}

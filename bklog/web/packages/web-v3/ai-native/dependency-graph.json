@@ -928,6 +928,7 @@
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/email-config/index.scss",
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/email-config/index.tsx",
+    "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.tsx",
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.scss",
     "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.tsx",
@@ -1412,6 +1413,8 @@
     "shared/ui/bk-search-select/helpers.ts",
     "shared/ui/bk-search-select/index.scss",
     "shared/ui/bk-search-select/index.tsx",
+    "shared/ui/bk-select/index.scss",
+    "shared/ui/bk-select/index.tsx",
     "shared/ui/bk-tag-input/helpers.ts",
     "shared/ui/bk-tag-input/index.scss",
     "shared/ui/bk-tag-input/index.tsx",
@@ -1458,6 +1461,9 @@
     "shared/ui/table/controlled-header-filter.ts",
     "shared/ui/table/log-table-header-filter.tsx",
     "shared/ui/table/table-state.ts",
+    "shared/ui/tag-collapse/index.scss",
+    "shared/ui/tag-collapse/index.tsx",
+    "shared/ui/tag-collapse/visible-count.ts",
     "shared/ui/text-highlight/highlight-chunks.ts",
     "shared/ui/text-highlight/index.ts",
     "shared/ui/time-range/time-range.scss",
@@ -1489,6 +1495,11 @@
     {
       "from": "app/bootstrap/configure-app.ts",
       "to": "shared/ui/bk-search-select/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "app/bootstrap/configure-app.ts",
+      "to": "shared/ui/bk-select/index.tsx",
       "kind": "module"
     },
     {
@@ -21733,7 +21744,7 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/cluster-disable-progress/index.tsx",
-      "to": "shared/ui/loading/native.ts",
+      "to": "shared/ui/loading/status-icon.tsx",
       "kind": "module"
     },
     {
@@ -23029,6 +23040,11 @@
     {
       "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.tsx",
       "to": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/send-config/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.tsx",
+      "to": "features/retrieval/workspace/search-result/log-clustering/top-operation/email-subscription/create-subscription/subscription-form/index.scss",
       "kind": "module"
     },
     {
@@ -26852,6 +26868,21 @@
       "kind": "module"
     },
     {
+      "from": "shared/ui/bk-select/index.tsx",
+      "to": "shared/ui/tag-collapse/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/bk-select/index.tsx",
+      "to": "shared/ui/bk-select/index.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/bk-tag-input/index.tsx",
+      "to": "shared/ui/tag-collapse/index.tsx",
+      "kind": "module"
+    },
+    {
       "from": "shared/ui/bk-tag-input/index.tsx",
       "to": "shared/global/overlay/overlay-registry.js",
       "kind": "module"
@@ -27179,6 +27210,21 @@
     {
       "from": "shared/ui/table/log-table-header-filter.tsx",
       "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/tag-collapse/index.tsx",
+      "to": "shared/global/overlay/overlay-registry.js",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/tag-collapse/index.tsx",
+      "to": "shared/ui/tag-collapse/visible-count.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/ui/tag-collapse/index.tsx",
+      "to": "shared/ui/tag-collapse/index.scss",
       "kind": "module"
     },
     {
